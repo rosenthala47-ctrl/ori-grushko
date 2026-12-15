@@ -310,6 +310,7 @@ async function notifySwaps(db, shopsVal, now, sendToUid, nameOf) {
         if (valid && fresh && sw.bUser && (!toOwner || ownerWants)) {
           // המשפט שצירף המבקש — הוא מה שמשכנע, ולכן נכנס גם לפוש
           const note = String(sw.note || "").replace(/\s+/g, " ").trim().slice(0, 120);
+          if (toOwner && (shop.shop || {}).ownerPushSwap === false) continue;
           sent += await sendToUid(toOwner ? "owner_" + sid : sw.bUser,
             toOwner ? "🔄 לקוח רוצה שעה שרשמת ידנית" : "🔄 בקשה להחלפת תור",
             (toOwner
@@ -361,7 +362,7 @@ async function notifySwaps(db, shopsVal, now, sendToUid, nameOf) {
         own.add(key + ":" + sw.status); dirty = true;
         const a = byId[sw.aBk], b = byId[sw.bBk];
         // הספר לא צריך הודעה על החלפה שהוא עצמו אישר
-        if (fresh && a && b && !(sw.status === "done" && byOwner)) {
+        if (fresh && a && b && !(sw.status === "done" && byOwner) && (shop.shop || {}).ownerPushSwap !== false) {
           sent += await sendToUid("owner_" + sid,
             sw.status === "done" ? "🔄 לקוחות החליפו תורים" : "🔄 שני לקוחות רוצים להחליף תורים",
             sw.status === "done"
@@ -537,6 +538,9 @@ function apptTs(date, start) {
     const shop = shopsVal[sid] || {};
     if (shop.type === "photo") continue;   // דלג על רשומות ישנות
     const shopName = (shop.shop && shop.shop.name) || "המספרה";
+    /* אילו התראות הספר ביקש לקבל (שדה חסר = מקבל, כמו תמיד). נריה, דצמבר 2026:
+       "למה אני צריך תזכורות בכלל — אני צריך שישלח ללקוח תזכורת, לא שישלח לי". */
+    const ownerGets = (k) => (shop.shop || {})[k] !== false;
     // תורים/התראות עשויים לחזור כאובייקט (מספרה מחמירה שומרת תורים פר-מזהה) — asArr
     const alerts = asArr(shop.alerts);
     const bookings = asArr(shop.bookings);
@@ -603,6 +607,7 @@ function apptTs(date, start) {
           (b.spam.reason === "multi" ? b.spam.count + " תורים פעילים מאותו לקוח" :
            b.spam.reason === "burst" ? b.spam.count + " הזמנות ברצף קצר" :
            b.spam.count + " תורים הוזמנו בזמן קצר") : "";
+        if (!ownerGets("ownerPushBooking")) continue;
         sent += await sendToUid("owner_" + sid,
           b.spam ? "🛡️ תור חדש — פעילות חריגה" : "📅 תור חדש נקבע",
           `${bkNameOf(sid, b)} — ${b.serviceName}, ${relDay(b.date)} בשעה ${b.start}${warn}${spamWarn}`, "newbook-" + b.id);
@@ -612,6 +617,7 @@ function apptTs(date, start) {
           `${shopName}\n${b.serviceName} · ${relDay(b.date)} בשעה ${b.start}`, "cancel-" + b.id);
       }
       for (const b of newClientCancels) {
+        if (!ownerGets("ownerPushCancel")) continue;
         sent += await sendToUid("owner_" + sid, "❌ לקוח ביטל תור",
           `${bkNameOf(sid, b)} — ${b.serviceName}, ${relDay(b.date)} בשעה ${b.start}`, "ccancel-" + b.id);
         doneCcancels.add(b.id);
@@ -667,15 +673,39 @@ function apptTs(date, start) {
       else doneCancels.add(b.id);   // מנהל, או ביטול ישן ללא cancelledBy
     });
     broadcasts.forEach((b) => b && b.id && doneBc.add(b.id));
+    /* גיזום מצב ה-dedup — לפי רלוונטיות בזמן, ולא "500 האחרונים".
+       **הבאג שתוקן (דצמבר 2026):** עד כה נשמרו `[...set].slice(-500)`. במספרה
+       מאובטחת התורים חוזרים מ-RTDB כאובייקט, ו-Object.keys מחזיר אותם ממוינים לפי
+       מזהה — כלומר התורים העתידיים מפוזרים באקראי ולא יושבים בסוף המערך. מרגע
+       שמספרה עברה 500 תורים, כל ריצה דחפה החוצה מזהים אחרים, וחלק מהתורים העתידיים
+       "נולדו מחדש" כחדשים ונשלח עליהם פוש שוב. עם ריצה כל 5 דקות (המתזמן החיצוני)
+       זה הפך ל-3–4 פושים כפולים לספר כל 5 דקות — נריה: "קבע תור קבע תור קבע תור".
+       הכלל הנכון: כל הסינונים למעלה דורשים apptTs > now, ולכן תור שכבר עבר אינו
+       יכול לייצר פוש — מותר לשכוח אותו. שומרים שבוע אחורה, כדי שתור שהוזז קדימה
+       (החלפה/שינוי מועד) לא ייחשב "חדש". */
+    const KEEP_BACK_MS = 7 * 86400000;
+    const tsById = {};
+    bookings.forEach((b) => { if (b && b.id) tsById[b.id] = apptTs(b.date, b.start); });
+    alerts.forEach((a) => { if (a && a.id) tsById[a.id] = apptTs(a.date, a.start); });
+    const hasTs = Object.keys(tsById).length > 0;
+    /* אם הצומת חזר ריק (תקלת קריאה רגעית) — לא שוכחים כלום, אחרת הריצה הבאה
+       הייתה מתייחסת לכל התורים כחדשים ושולחת גל פושים. */
+    const keepIds = (set) => {
+      const arr = [...set];
+      if (!hasTs) return arr.slice(-2000);
+      return arr.filter((id) => (tsById[id] || 0) > now - KEEP_BACK_MS).slice(-5000);
+    };
+    const bcLive = new Set(broadcasts.map((b) => b && b.id).filter(Boolean));
     perShop[sid] = {
-      alertIds: [...doneAlerts].slice(-500),
-      bookingIds: [...doneBookings].slice(-500),
-      cancelIds: [...doneCancels].slice(-500),
-      ccancelIds: [...doneCcancels].slice(-500),
-      bcIds: [...doneBc].slice(-200),
-      remIds: [...doneRem].slice(-500),
-      dayRemIds: [...doneDayRem].slice(-500),
-      smsRemIds: [...doneSmsRem].slice(-500),
+      alertIds: keepIds(doneAlerts),
+      bookingIds: keepIds(doneBookings),
+      cancelIds: keepIds(doneCancels),
+      ccancelIds: keepIds(doneCcancels),
+      // להודעות קבוצתיות אין תאריך — שומרים את מה שעדיין קיים בצומת
+      bcIds: bcLive.size ? [...doneBc].filter((id) => bcLive.has(id)) : [...doneBc].slice(-200),
+      remIds: keepIds(doneRem),
+      dayRemIds: keepIds(doneDayRem),
+      smsRemIds: keepIds(doneSmsRem),
     };
     totalNewA += newAlerts.length; totalNewB += newBookings.length;
   }

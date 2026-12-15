@@ -14,7 +14,7 @@
 
   /* גרסת האפליקציה — מוצגת בהגדרות כדי לוודא שקיבלתם את העדכון האחרון.
      יש לעדכן יחד עם CACHE ב-sw.js. */
-  const APP_VERSION = "205";
+  const APP_VERSION = "206";
 
   /* ---------- זיהוי המספרה מהקישור (רב-משתמשי) ----------
      אינסטגרם ופייסבוק מצמידים פרמטר מעקב לקישור שמשתפים בהם (igsh / igshid / fbclid),
@@ -3049,6 +3049,9 @@
     { m: 120, t: "עד שעתיים לפני" }, { m: 180, t: "עד 3 שעות לפני" }, { m: 360, t: "עד 6 שעות לפני" }];
   const swapLeadLabel = (m) => (SWAP_LEAD_OPTS.find((o) => o.m === m) || { t: m + " דקות לפני" }).t;
   const SWAP_NO_PHONE = "אל תכתבו כאן מספר טלפון — השיחה אנונימית, ופרטים אישיים לא מוגנים בה";
+  /* אילו התראות הספר בחר לקבל. שדה חסר = מקבל (כך זה היה תמיד, ופיצ׳ר שכבוי
+     כברירת מחדל לא קיים בפועל). אותה בדיקה בדיוק נמצאת גם בקרון (ownerGets). */
+  function ownerGets(st, key) { return ((st && st.shop) || {})[key] !== false; }
   function swapNoteOk(note) {
     const digits = String(note || "").replace(/[\s()\-.+]/g, "");
     return !/\d{9,}/.test(digits);
@@ -6485,8 +6488,16 @@
           card: ownerMusicSection(st) }] : []),
         alerts: [
           { id: "notif", ico: "🔔", color: "#f97316", label: "התראות", val: Notify.permission() === "granted" ? "פעילות" : "כבויות", card: cNotif },
+          { id: "pushBooking", type: "toggle", key: "ownerPushBooking", ico: "📅", color: "#0ea5e9",
+            label: "להודיע לי על תור חדש", sub: "כשלקוח קובע תור אצלכם", on: ownerGets(st, "ownerPushBooking") },
+          { id: "pushCancel", type: "toggle", key: "ownerPushCancel", ico: "❌", color: "#ef4444",
+            label: "להודיע לי על ביטול", sub: "כשלקוח מבטל תור שכבר נקבע", on: ownerGets(st, "ownerPushCancel") },
+        ].concat(swapFeature(st) ? [
+          { id: "pushSwap", type: "toggle", key: "ownerPushSwap", ico: "🔄", color: "#14b8a6",
+            label: "להודיע לי על החלפות תורים", sub: "כששני לקוחות מחליפים תורים ביניהם", on: ownerGets(st, "ownerPushSwap") },
+        ] : []).concat([
           { id: "security", ico: "🔒", color: "#22c55e", label: "אבטחת החשבון", val: (st.shop && st.shop.ownerUid) ? "מאובטח" : "לא מאובטח", card: cSecurity },
-        ].concat(cInstall ? [{ id: "install", ico: "📲", color: "#0ea5e9", label: "התקנה על מסך הבית", val: "", card: cInstall }] : []),
+        ]).concat(cInstall ? [{ id: "install", ico: "📲", color: "#0ea5e9", label: "התקנה על מסך הבית", val: "", card: cInstall }] : []),
         tools: [
           { id: "backup", ico: "💾", color: "#0ea5e9", label: "גיבוי הנתונים", val: "", card: cBackup },
           { id: "connection", ico: "🔌", color: "#64748b", label: "חיבור וגרסה", val: "גרסה " + APP_VERSION, card: cConnection },
@@ -8692,6 +8703,7 @@
         const fresh = st.bookings.filter((b) => b.status !== "cancelled" && !ownerSeen.has(b.id));
         fresh.forEach((b) => {
           ownerSeen.add(b.id);
+          if (!ownerGets(st, "ownerPushBooking")) return;   // הספר ביקש לא לקבל
           const warn = b.priorNoShow ? " · ⚠️ לא הגיע בעבר" : "";
           const nm = bkName(b) || "לקוח";
           toast(`תור חדש: ${nm} · ${b.serviceName} ${u.relativeDay(b.date)} ${b.start}${warn}`, "sky", "🎉");
@@ -8708,6 +8720,7 @@
           if (ownerCancelSeen.has(b.id)) return;
           ownerCancelSeen.add(b.id);
           if (u.dateTime(b.date, b.start).getTime() <= now2) return;   // רק תורים עתידיים
+          if (!ownerGets(st, "ownerPushCancel")) return;   // הספר ביקש לא לקבל
           const cnm = bkName(b) || "לקוח";
           toast(`${cnm} ביטל תור · ${u.relativeDay(b.date)} ${b.start}`, "", "❌");
           Notify.show("❌ לקוח ביטל תור", `${cnm} — ${b.serviceName}\n${u.longDate(b.date)} בשעה ${b.start}`, { tag: "ccancel-" + b.id });
